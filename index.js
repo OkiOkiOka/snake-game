@@ -1,0 +1,1 @@
+const{app,BrowserWindow}=require("electron");app.whenReady().then(()=>{const w=new BrowserWindow({width:520,height:660,resizable:false});w.setMenuBarVisibility(false);w.loadFile("snake_game_v20.html")});app.on("window-all-closed",()=>app.quit())

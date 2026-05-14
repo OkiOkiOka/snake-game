@@ -1,0 +1,666 @@
+
+<style>
+  #snake-root { display:flex; flex-direction:column; align-items:center; padding:1rem 0; font-family:var(--font-sans); }
+  #score-bar { font-size:17px; font-weight:500; color:var(--color-text-primary); margin-bottom:10px; letter-spacing:0.06em; display:flex; gap:24px; }
+  #game-wrap { position:relative; display:inline-block; }
+  canvas { display:block; border:3px solid #2266cc; border-radius:4px; background:#000; width:420px; height:420px; }
+  #overlay {
+    position:absolute; top:0; left:0; width:100%; height:100%;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    background:rgba(0,0,0,0.90); border-radius:4px; pointer-events:all;
+  }
+  .ov-title { font-size:36px; font-weight:600; color:#0079FA; margin-bottom:6px; text-align:center; }
+  .ov-sub { font-size:14px; color:#aaa; margin-bottom:14px; text-align:center; line-height:1.7; }
+  .diff-col { display:flex; flex-direction:column; gap:7px; width:230px; margin-bottom:16px; }
+  .diff-btn {
+    padding:6px 14px; border-radius:7px; cursor:pointer; text-align:center;
+    font-size:13px; font-weight:600; user-select:none; border:2px solid transparent;
+    line-height:1.4; background:#0079FA; color:#ffffff;
+  }
+  .diff-btn:hover { filter:brightness(1.15); }
+  .diff-btn.selected { border-color:#fff; }
+  .diff-btn.cleared { background:#ffffff; color:#0079FA; border-color:transparent; }
+  .diff-btn.cleared.selected { border-color:#0079FA; }
+  .diff-btn-devil { 
+    padding:6px 14px; border-radius:7px; cursor:pointer; text-align:center;
+    font-size:13px; font-weight:600; user-select:none;
+    line-height:1.4; background:transparent; color:#0079FA;
+    border:2px solid #0079FA;
+  }
+  .diff-btn-devil:hover { background:rgba(0,121,250,0.10); }
+  .diff-btn-devil.selected { border-color:#fff; color:#fff; }
+  .diff-btn-devil.cleared { background:#e84c1a; color:#111; border-color:transparent; }
+  .diff-btn-devil.cleared:hover { filter:brightness(1.1); background:#e84c1a; }
+  .diff-btn-devil.cleared.selected { border-color:#fff; }
+  .diff-locked {
+    background:transparent; color:#0079FA;
+    border:2px solid #0079FA;
+    cursor:not-allowed;
+    text-align:center; padding:6px 14px; border-radius:7px;
+    font-size:13px; font-weight:600; user-select:none; line-height:1.4;
+  }
+  .diff-locked small { display:block; font-weight:400; }
+  .action-btn {
+    background:#0079FA; color:#fff; border-radius:6px; padding:11px 36px;
+    font-size:16px; font-weight:600; cursor:pointer; letter-spacing:0.08em;
+    display:inline-block; user-select:none;
+  }
+  .action-btn:hover { filter:brightness(1.15); }
+  #controls-hint { margin-top:10px; font-size:12px; color:var(--color-text-secondary); text-align:center; }
+</style>
+
+<div id="snake-root">
+  <div id="score-bar">
+    <span>分數：<span id="score-val">0</span></span>
+    <span>關卡：<span id="level-val">1</span> / <span id="max-level-display">20</span></span>
+    <span id="diff-label"></span>
+  </div>
+  <div id="game-wrap">
+    <canvas id="gc"></canvas>
+    <div id="overlay"></div>
+  </div>
+  <div id="controls-hint">使用方向鍵或 WASD 控制移動方向</div>
+</div>
+
+<script>
+const COLS = 21, ROWS = 21;
+const DISPLAY_SIZE = 420;
+const DPR = window.devicePixelRatio || 2;
+
+const MAX_LEVEL_ROOKIE  = 13;
+const MAX_LEVEL_NORMAL  = 17;
+const MAX_LEVEL_HARD    = 9;
+const MAX_LEVEL_DEVIL   = 6;
+const MAX_LEVEL_HIDDEN  = 5;
+
+const FOOD_MARGIN_ROOKIE = 2;
+const FOOD_MARGIN_OTHER  = 0;
+
+const canvas = document.getElementById('gc');
+canvas.style.width  = DISPLAY_SIZE + 'px';
+canvas.style.height = DISPLAY_SIZE + 'px';
+canvas.width  = DISPLAY_SIZE * DPR;
+canvas.height = DISPLAY_SIZE * DPR;
+
+const ctx = canvas.getContext('2d');
+ctx.scale(DPR, DPR);
+const CELL = DISPLAY_SIZE / COLS;
+
+const UNLOCK_SCORE_ROOKIE = 13;
+const UNLOCK_SCORE_NORMAL = 17;
+const UNLOCK_SCORE_HARD   = 9;
+
+
+const DIFF_CONFIG = {
+  rookie:{ label:'菜鳥',     baseSpeed:220, minSpeed:170, speedStep:6  },
+  normal:{ label:'普通',     baseSpeed:190, minSpeed:60,  speedStep:15 },
+  hard:  { label:'難',       baseSpeed:110, minSpeed:30,  speedStep:15 },
+  devil: { label:'魔鬼辣椒', baseSpeed:35,  minSpeed:35,  speedStep:0  },
+  hidden:{ label:'???',      baseSpeed:72,  minSpeed:35,  speedStep:20 },
+};
+
+const KONAMI_CODE = ['ArrowUp','ArrowUp','ArrowDown','ArrowDown','ArrowLeft','ArrowRight','ArrowLeft','ArrowRight','KeyB','KeyA'];
+
+let bestScores = { rookie:0, normal:0, hard:0 };
+let clearedDiffs = { rookie:false, normal:false, hard:false, devil:false, hidden:false };
+let currentDiff = 'rookie';
+let devilBypass = false;
+let snake, dir, nextDir, food, obstacles, score, level, gameLoop, rafId, lastTickTime, running = false;
+let meteors = [];
+let meteorSpawnTimer = 0;
+const METEOR_INTERVAL = 900; // ms between spawns
+const METEOR_SPEED = 1.8;    // pixels per frame (diagonal)
+const METEOR_SIZE = DISPLAY_SIZE / 21 - 3; // same as food cell size
+
+// Konami code tracking
+let konamiProgress = 0;
+let hiddenUnlocked = false;
+
+function maxLevel() {
+  if (currentDiff === 'rookie') return MAX_LEVEL_ROOKIE;
+  if (currentDiff === 'hard')   return MAX_LEVEL_HARD;
+  if (currentDiff === 'devil')  return MAX_LEVEL_DEVIL;
+  if (currentDiff === 'hidden') return MAX_LEVEL_HIDDEN;
+  return MAX_LEVEL_NORMAL;
+}
+function foodMargin() { return currentDiff === 'rookie' ? FOOD_MARGIN_ROOKIE : FOOD_MARGIN_OTHER; }
+
+function devilUnlocked() {
+  return devilBypass
+      || (bestScores.rookie >= UNLOCK_SCORE_ROOKIE
+       && bestScores.normal >= UNLOCK_SCORE_NORMAL
+       && bestScores.hard   >= UNLOCK_SCORE_HARD);
+}
+
+function speedForLevel(diff, lv) {
+  const { baseSpeed, minSpeed, speedStep } = DIFF_CONFIG[diff];
+  if (diff === 'devil') {
+    // 最後兩關（第5、6關）稍微加速
+    if (lv >= MAX_LEVEL_DEVIL - 1) return 26;
+    return baseSpeed;
+  }
+  if (lv <= 10) return baseSpeed;
+  const steps = Math.floor((lv - 10) / 3);
+  return Math.max(baseSpeed - steps * speedStep, minSpeed);
+}
+
+function seededRand(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 0x100000000;
+  };
+}
+
+function normalObstacleCount(lv) {
+  if (lv <= 10) return 0;
+  return Math.min(Math.floor((lv - 10) / 2) + 1, 10);
+}
+
+function hardObstacleCount(lv) {
+  if (lv <= 10)  return 1 + (lv % 2);
+  if (lv <= 20)  return 2 + (lv % 2);
+  return 3 + (lv % 2);
+}
+
+function getShapes(diff, lv) {
+  const basic = [
+    [[0,0]],[[0,0],[1,0]],[[0,0],[0,1]],
+    [[0,0],[1,0],[2,0]],[[0,0],[0,1],[0,2]],
+    [[0,0],[1,0],[0,1]],[[0,0],[1,0],[1,1]],
+    [[0,0],[0,1],[1,1]],[[0,1],[1,0],[1,1]],
+  ];
+  if (diff !== 'hard') return basic;
+  const medium = [
+    [[0,0],[1,0],[2,0],[1,1]],[[0,0],[0,1],[0,2],[1,2]],
+    [[0,0],[1,0],[1,1],[1,2]],[[0,0],[1,0],[0,1],[1,1]],
+    [[1,0],[0,1],[1,1],[2,1]],[[0,0],[0,1],[1,1],[2,1]],
+  ];
+  const complex = [
+    [[0,0],[1,0],[2,0],[0,1],[2,1]],[[0,0],[2,0],[0,1],[1,1],[2,1]],
+    [[1,0],[0,1],[1,1],[2,1],[1,2]],[[0,0],[1,0],[1,1],[2,1],[2,2]],
+    [[0,1],[1,0],[1,1],[1,2],[2,1]],[[0,0],[0,1],[1,1],[1,2],[2,2]],
+  ];
+  if (lv <= 11) return basic;
+  if (lv <= 20) return [...basic, ...medium];
+  return [...basic, ...medium, ...complex];
+}
+
+function generateObstacles(diff, lv) {
+  let count = 0;
+  if (diff === 'normal') count = normalObstacleCount(lv);
+  else if (diff === 'hard') count = hardObstacleCount(lv);
+  else return [];
+  if (count === 0) return [];
+  const shapes = getShapes(diff, lv);
+  const rand = seededRand(lv * 9973 + 12345);
+  const obs = [];
+  let attempts = 0;
+  while (obs.length < count && attempts < 800) {
+    attempts++;
+    const shape = shapes[Math.floor(rand() * shapes.length)];
+    const ox = Math.floor(rand() * (COLS - 4)) + 1;
+    const oy = Math.floor(rand() * (ROWS - 4)) + 1;
+    const cells = shape.map(([dx,dy]) => ({ x: ox+dx, y: oy+dy }));
+    if (cells.some(c => c.x < 0 || c.x >= COLS || c.y < 0 || c.y >= ROWS)) continue;
+    if (cells.some(c => Math.abs(c.x-10) <= 4 && Math.abs(c.y-10) <= 4)) continue;
+    if (cells.some(c => obs.some(o => o.x===c.x && o.y===c.y))) continue;
+    cells.forEach(c => obs.push(c));
+  }
+  return obs;
+}
+
+function updateMaxLevelDisplay() {
+  document.getElementById('max-level-display').textContent = maxLevel();
+}
+
+function showDevilClearScreen(callback) {
+  const ov = document.getElementById('overlay');
+  ov.innerHTML = '';
+  ov.style.background = '#000000';
+  ov.style.display = 'flex';
+
+  // Create the konami text element
+  const txt = document.createElement('div');
+  txt.textContent = '↑↑↓↓←→←→BA';
+  txt.style.cssText = [
+    'color: #FFE600',
+    'font-size: 36px',
+    'font-weight: bold',
+    'letter-spacing: 0.15em',
+    'text-align: center',
+    'opacity: 0',
+    'transition: opacity 0.5s ease',
+    'font-family: monospace',
+    'text-shadow: 0 0 20px #FFE600, 0 0 40px #FFE600',
+  ].join(';');
+  ov.appendChild(txt);
+
+  // Fade in
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => { txt.style.opacity = '1'; });
+  });
+
+  // After 3 seconds, fade out and call callback
+  setTimeout(() => {
+    txt.style.opacity = '0';
+    setTimeout(() => {
+      callback();
+    }, 500);
+  }, 3000);
+}
+
+function renderMenu(isGameOver=false, isClear=false, finalScore=0) {
+  const ov = document.getElementById('overlay');
+  ov.style.background = 'rgba(0,0,0,1)';
+  const unlocked = devilUnlocked();
+
+  const lockLines = [];
+  if (bestScores.rookie < UNLOCK_SCORE_ROOKIE) lockLines.push(`菜鳥 ${bestScores.rookie}/${UNLOCK_SCORE_ROOKIE} 分`);
+  if (bestScores.normal < UNLOCK_SCORE_NORMAL) lockLines.push(`普通 ${bestScores.normal}/${UNLOCK_SCORE_NORMAL} 分`);
+  if (bestScores.hard   < UNLOCK_SCORE_HARD)   lockLines.push(`難 ${bestScores.hard}/${UNLOCK_SCORE_HARD} 分`);
+
+  const ml = maxLevel();
+
+  let titleText = '貪吃蛇';
+  let subText = `選擇難度，開始挑戰！<br>菜鳥共 ${MAX_LEVEL_ROOKIE} 關，普通共 ${MAX_LEVEL_NORMAL} 關，難共 ${MAX_LEVEL_HARD} 關，魔鬼辣椒共 ${MAX_LEVEL_DEVIL} 關`;
+  if (isClear) {
+    titleText = '恭喜通關！';
+    subText = `完成全部 ${ml} 關！最終分數：${finalScore}<br>選擇難度再次挑戰`;
+  } else if (isGameOver) {
+    titleText = '遊戲結束';
+    subText = `最終分數：${finalScore}　關卡：${level}/${ml}<br>選擇難度重新開始`;
+  }
+
+  const rookieCleared = clearedDiffs.rookie ? ' cleared' : '';
+  const normalCleared = clearedDiffs.normal ? ' cleared' : '';
+  const hardCleared   = clearedDiffs.hard   ? ' cleared' : '';
+
+  const devilBtn = unlocked
+    ? `<div style="display:flex;align-items:center;gap:8px;">
+        <div class="diff-btn-devil${clearedDiffs.devil ? ' cleared' : ''}" data-diff="devil" style="flex:1;">魔鬼辣椒　<small style="font-weight:400;">隱藏難度 已解鎖 ／ 共 ${MAX_LEVEL_DEVIL} 關</small></div>
+       </div>`
+    : `<div style="display:flex;align-items:center;gap:8px;">
+        <div class="diff-locked" style="flex:1;">魔鬼辣椒　<small>共 ${MAX_LEVEL_DEVIL} 關<br>${lockLines.join('<br>')}</small></div>
+       </div>`;
+
+  const hiddenBtn = hiddenUnlocked
+    ? `<div class="diff-btn-devil${clearedDiffs.hidden ? ' cleared' : ''}" data-diff="hidden" style="background:transparent;border-color:#FFE600;color:#FFE600;">???　<small style="font-weight:400;">隱藏關卡 ／ 共 ${MAX_LEVEL_HIDDEN} 關　⚠️ 方向反轉</small></div>`
+    : '';
+
+  ov.innerHTML = `
+    <div class="ov-title">${titleText}</div>
+    <div class="ov-sub">${subText}</div>
+    <div class="diff-col">
+      <div class="diff-btn${rookieCleared}" data-diff="rookie">菜鳥　<small style="font-weight:400;opacity:0.85">最高：${bestScores.rookie} 分 ／ 共 ${MAX_LEVEL_ROOKIE} 關</small></div>
+      <div class="diff-btn${normalCleared}" data-diff="normal">普通　<small style="font-weight:400;opacity:0.85">最高：${bestScores.normal} 分 ／ 共 ${MAX_LEVEL_NORMAL} 關，第10關後有障礙物</small></div>
+      <div class="diff-btn${hardCleared}"   data-diff="hard">難　<small style="font-weight:400;opacity:0.85">最高：${bestScores.hard} 分 ／ 共 ${MAX_LEVEL_HARD} 關，全程有障礙物</small></div>
+      ${devilBtn}
+      ${hiddenBtn}
+    </div>
+    <div><div id="start-btn" class="action-btn">開始遊戲</div></div>
+  `;
+  ov.style.display = 'flex';
+  highlightDiff(currentDiff);
+
+  ov.querySelectorAll('.diff-btn[data-diff], .diff-btn-devil[data-diff]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      currentDiff = btn.dataset.diff;
+      highlightDiff(currentDiff);
+      updateMaxLevelDisplay();
+    });
+  });
+  const bypassChk = document.getElementById('devil-bypass-chk');
+  if (bypassChk) {
+    bypassChk.addEventListener('change', () => {
+      devilBypass = bypassChk.checked;
+      renderMenu(isGameOver, isClear, finalScore);
+    });
+  }
+  document.getElementById('start-btn').addEventListener('click', startGame);
+}
+
+function highlightDiff(key) {
+  document.querySelectorAll('.diff-btn[data-diff]').forEach(b => {
+    b.classList.toggle('selected', b.dataset.diff === key);
+  });
+  document.querySelectorAll('.diff-btn-devil[data-diff]').forEach(b => {
+    b.classList.toggle('selected', b.dataset.diff === key);
+    if (b.dataset.diff === 'hidden' && b.dataset.diff === key) {
+      b.style.borderColor = '#fff';
+      b.style.color = '#fff';
+    } else if (b.dataset.diff === 'hidden') {
+      b.style.borderColor = '#FFE600';
+      b.style.color = '#FFE600';
+    }
+  });
+}
+
+function spawnFood() {
+  const margin = currentDiff === 'devil' ? 5 : foodMargin();
+  const minXY = margin;
+  const maxX = COLS - 1 - margin;
+  const maxY = ROWS - 1 - margin;
+  let pos;
+  do {
+    pos = {
+      x: minXY + Math.floor(Math.random() * (maxX - minXY + 1)),
+      y: minXY + Math.floor(Math.random() * (maxY - minXY + 1))
+    };
+  } while (
+    snake.some(s => s.x===pos.x && s.y===pos.y) ||
+    obstacles.some(o => o.x===pos.x && o.y===pos.y)
+  );
+  food = pos;
+  // 魔鬼辣椒：隨機尺寸（0.4x ~ 1.8x 格）
+  if (currentDiff === 'devil') {
+    const sizes = [1.2, 1.4, 1.6, 1.8, 2.0, 2.3, 2.6];
+    food.size = sizes[Math.floor(Math.random() * sizes.length)];
+  } else {
+    food.size = 1.0;
+  }
+}
+
+function drawBg() {
+  ctx.fillStyle = '#050505';
+  ctx.fillRect(0, 0, DISPLAY_SIZE, DISPLAY_SIZE);
+  if (currentDiff === 'devil' || currentDiff === 'hidden') return;
+  const isHard = currentDiff === 'hard';
+  const fineAlpha  = isHard ? 0.18 : 0.45;
+  const majorAlpha = isHard ? 0.38 : 0.85;
+  ctx.strokeStyle = `rgba(80,200,255,${fineAlpha})`;
+  ctx.lineWidth = 0.5;
+  for (let i = 0; i <= COLS; i++) {
+    ctx.beginPath(); ctx.moveTo(i*CELL, 0); ctx.lineTo(i*CELL, DISPLAY_SIZE); ctx.stroke();
+  }
+  for (let j = 0; j <= ROWS; j++) {
+    ctx.beginPath(); ctx.moveTo(0, j*CELL); ctx.lineTo(DISPLAY_SIZE, j*CELL); ctx.stroke();
+  }
+  ctx.strokeStyle = `rgba(80,200,255,${majorAlpha})`;
+  ctx.lineWidth = 1.0;
+  for (let i = 0; i <= COLS; i += 5) {
+    ctx.beginPath(); ctx.moveTo(i*CELL, 0); ctx.lineTo(i*CELL, DISPLAY_SIZE); ctx.stroke();
+  }
+  for (let j = 0; j <= ROWS; j += 5) {
+    ctx.beginPath(); ctx.moveTo(0, j*CELL); ctx.lineTo(DISPLAY_SIZE, j*CELL); ctx.stroke();
+  }
+}
+
+function spawnMeteor(ts) {
+  // 從頂邊或左邊隨機出現，方向右下 45 度
+  const edge = Math.random() < 0.5 ? 'top' : 'left';
+  let x, y;
+  if (edge === 'top') {
+    x = Math.random() * (DISPLAY_SIZE + DISPLAY_SIZE) - DISPLAY_SIZE;
+    y = -METEOR_SIZE;
+  } else {
+    x = -METEOR_SIZE;
+    y = Math.random() * (DISPLAY_SIZE + DISPLAY_SIZE) - DISPLAY_SIZE;
+  }
+  // 最後三關（level >= 3，即 score >= 2）隕石為白色
+  const isWhite = (currentDiff === 'hidden' && level >= MAX_LEVEL_HIDDEN - 2);
+  meteors.push({ x, y, spawnTs: ts, white: isWhite });
+}
+
+function updateMeteors(ts) {
+  // 最後四關（level >= 2）每次生成多顆隕石，最後兩關更多，最後一關最多
+  const isLastFour = (currentDiff === 'hidden' && level >= MAX_LEVEL_HIDDEN - 3);
+  const isLastTwo  = (currentDiff === 'hidden' && level >= MAX_LEVEL_HIDDEN - 1);
+  const isLastOne  = (currentDiff === 'hidden' && level >= MAX_LEVEL_HIDDEN);
+  const spawnInterval = isLastFour ? 120 : METEOR_INTERVAL;
+  if (ts - meteorSpawnTimer > spawnInterval) {
+    meteorSpawnTimer = ts;
+    const count = isLastOne ? 8 : isLastTwo ? 6 : isLastFour ? 4 : 1;
+    for (let i = 0; i < count; i++) spawnMeteor(ts);
+  }
+  meteors = meteors.filter(m => m.x < DISPLAY_SIZE + METEOR_SIZE && m.y < DISPLAY_SIZE + METEOR_SIZE);
+  meteors.forEach(m => {
+    m.x += METEOR_SPEED;
+    m.y += METEOR_SPEED;
+  });
+}
+
+function drawMeteors() {
+  meteors.forEach(m => {
+    if (m.white) {
+      ctx.fillStyle = '#ffffff';
+      ctx.shadowColor = 'rgba(255,255,255,0.8)';
+    } else {
+      ctx.fillStyle = '#FFE600';
+      ctx.shadowColor = 'rgba(255,230,0,0.7)';
+    }
+    ctx.shadowBlur = 8;
+    ctx.beginPath();
+    ctx.roundRect(m.x, m.y, METEOR_SIZE, METEOR_SIZE, 3);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+  });
+}
+
+function drawFood() {
+  const size = food.size || 1.0;
+  const baseW = CELL - 3;
+  const fw = baseW * size;
+  const fh = baseW * size;
+  const fx = food.x * CELL + CELL / 2 - fw / 2;
+  const fy = food.y * CELL + CELL / 2 - fh / 2;
+
+  if (currentDiff === 'devil') {
+    // 灰色，大小不一，無外框
+    ctx.fillStyle = '#aaaaaa';
+    ctx.shadowColor = 'rgba(180,180,180,0.5)';
+    ctx.shadowBlur = 6;
+    ctx.beginPath();
+    ctx.roundRect(fx, fy, fw, fh, Math.max(2, fw * 0.2));
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    return;
+  }
+
+  if (currentDiff === 'hidden') {
+    ctx.fillStyle = '#ffffff';
+    ctx.shadowColor = 'rgba(255,255,255,0.6)';
+    ctx.shadowBlur = 8;
+    ctx.beginPath();
+    ctx.roundRect(fx, fy, fw, fh, 3);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    return;
+  }
+
+  // 白色外框（菜鳥、普通）
+  if (currentDiff === 'rookie' || currentDiff === 'normal') {
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.shadowBlur = 0;
+    ctx.beginPath();
+    ctx.roundRect(fx - 1.5, fy - 1.5, fw + 3, fh + 3, 4);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = '#0079FA';
+  ctx.shadowColor = 'rgba(0,121,250,0.75)';
+  ctx.shadowBlur = 10;
+  ctx.beginPath();
+  ctx.roundRect(fx, fy, fw, fh, 3);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+}
+
+function draw() {
+  drawBg();
+
+  if (currentDiff === 'hidden' && running) {
+    drawMeteors();
+  }
+
+  obstacles.forEach(o => {
+    ctx.fillStyle = '#777'; ctx.strokeStyle = '#444'; ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    ctx.roundRect(o.x*CELL+1.5, o.y*CELL+1.5, CELL-3, CELL-3, 3);
+    ctx.fill(); ctx.stroke();
+  });
+
+  drawFood();
+
+  snake.forEach((seg, i) => {
+    const ratio = i / Math.max(snake.length - 1, 1);
+    const alpha = Math.round((1 - ratio * 0.6) * 255).toString(16).padStart(2,'0');
+
+    // 白色外框（菜鳥、普通），與食物做法相同
+    if (currentDiff === 'rookie' || currentDiff === 'normal') {
+      ctx.fillStyle = `rgba(255,255,255,${(1 - ratio * 0.6) * 0.9})`;
+      ctx.shadowBlur = 0;
+      ctx.beginPath();
+      ctx.roundRect(seg.x*CELL+1.5-1.5, seg.y*CELL+1.5-1.5, CELL-3+3, CELL-3+3, 4);
+      ctx.fill();
+    }
+
+    const snakeColor = currentDiff === 'hidden' ? '#ffffff'
+      : (currentDiff === 'rookie' || currentDiff === 'normal') ? '#ff1a1a' : '#e87acd';
+    ctx.fillStyle = currentDiff === 'hidden' ? snakeColor : (i === 0 ? snakeColor : `${snakeColor}${alpha}`);
+    ctx.strokeStyle = 'rgba(0,0,0,0.2)'; ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    ctx.roundRect(seg.x*CELL+1.5, seg.y*CELL+1.5, CELL-3, CELL-3, 3);
+    ctx.fill(); ctx.stroke();
+  });
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(120,220,255,0.90)';
+  ctx.font = 'bold 11px sans-serif';
+  ctx.textAlign = 'right'; ctx.textBaseline = 'top';
+  ctx.fillText(`Lv.${level}`, DISPLAY_SIZE - 6, 5);
+  ctx.restore();
+}
+
+function rafLoop(ts) {
+  if (!running) return;
+  rafId = requestAnimationFrame(rafLoop);
+  const interval = speedForLevel(currentDiff, level);
+  if (ts - lastTickTime >= interval) {
+    lastTickTime = ts;
+    tick();
+  }
+  if (currentDiff === 'hidden') updateMeteors(ts);
+  draw();
+}
+
+function tick() {
+  dir = nextDir;
+  const head = { x: snake[0].x + dir.x, y: snake[0].y + dir.y };
+  if (head.x < 0 || head.x >= COLS || head.y < 0 || head.y >= ROWS) { endGame(false); return; }
+  if (snake.some(s => s.x===head.x && s.y===head.y)) { endGame(false); return; }
+  if (obstacles.some(o => o.x===head.x && o.y===head.y)) { endGame(false); return; }
+  snake.unshift(head);
+  const foodHit = (() => {
+    if (currentDiff !== 'devil' || !food.size || food.size <= 1.0) {
+      return head.x === food.x && head.y === food.y;
+    }
+    // 大尺寸點點：蛇頭格子與食物像素範圍是否重疊
+    const headPx = { x: head.x * CELL, y: head.y * CELL, w: CELL, h: CELL };
+    const fw = (CELL - 3) * food.size;
+    const foodPx = {
+      x: food.x * CELL + CELL / 2 - fw / 2,
+      y: food.y * CELL + CELL / 2 - fw / 2,
+      w: fw, h: fw
+    };
+    return headPx.x < foodPx.x + foodPx.w &&
+           headPx.x + headPx.w > foodPx.x &&
+           headPx.y < foodPx.y + foodPx.h &&
+           headPx.y + headPx.h > foodPx.y;
+  })();
+  if (foodHit) {
+    score++;
+    level = score + 1;
+    if (currentDiff !== 'devil') bestScores[currentDiff] = Math.max(bestScores[currentDiff], score);
+    const ml = maxLevel();
+    if (score >= ml) {
+      clearInterval(gameLoop); cancelAnimationFrame(rafId); running = false;
+      if (currentDiff !== 'devil' && currentDiff !== 'hidden') clearedDiffs[currentDiff] = true;
+      else if (currentDiff === 'devil') {
+        clearedDiffs.devil = true;
+        // 魔鬼辣椒通關：顯示全黑畫面 + 暗語
+        showDevilClearScreen(() => renderMenu(false, true, score));
+        document.getElementById('score-val').textContent = score;
+        document.getElementById('level-val').textContent = ml;
+        return;
+      } else if (currentDiff === 'hidden') {
+        clearedDiffs.hidden = true;
+      }
+      document.getElementById('score-val').textContent = score;
+      document.getElementById('level-val').textContent = ml;
+      setTimeout(() => renderMenu(false, true, score), 600);
+      return;
+    }
+    document.getElementById('score-val').textContent = score;
+    document.getElementById('level-val').textContent = Math.min(level, ml);
+    obstacles = generateObstacles(currentDiff, level);
+    // 速度由 rafLoop 動態讀取 speedForLevel，不需重設
+    spawnFood();
+  } else { snake.pop(); }
+}
+
+function startGame() {
+  snake = [{x:10,y:10},{x:9,y:10},{x:8,y:10}];
+  dir = {x:1,y:0}; nextDir = {x:1,y:0};
+  score = 0; level = 1;
+  obstacles = generateObstacles(currentDiff, 1);
+  document.getElementById('score-val').textContent = '0';
+  document.getElementById('level-val').textContent = '1';
+  updateMaxLevelDisplay();
+  document.getElementById('diff-label').textContent = DIFF_CONFIG[currentDiff].label;
+  meteors = []; meteorSpawnTimer = 0;
+  spawnFood(); running = true;
+  document.getElementById('overlay').style.display = 'none';
+  clearInterval(gameLoop);
+  cancelAnimationFrame(rafId);
+  lastTickTime = 0;
+  rafId = requestAnimationFrame(rafLoop);
+  draw();
+}
+
+function endGame(isClear) {
+  clearInterval(gameLoop); cancelAnimationFrame(rafId); running = false;
+  if (currentDiff !== 'devil' && currentDiff !== 'hidden') bestScores[currentDiff] = Math.max(bestScores[currentDiff], score);
+  setTimeout(() => renderMenu(!isClear, isClear, score), 200);
+}
+
+window.addEventListener('keydown', e => {
+  // Konami code detection on menu screen
+  if (!running) {
+    if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)) e.preventDefault();
+    const expected = KONAMI_CODE[konamiProgress];
+    if (e.code === expected) {
+      konamiProgress++;
+      if (konamiProgress === KONAMI_CODE.length) {
+        konamiProgress = 0;
+        if (!hiddenUnlocked) {
+          hiddenUnlocked = true;
+          currentDiff = 'hidden';
+          renderMenu();
+        }
+      }
+    } else {
+      konamiProgress = (e.code === KONAMI_CODE[0]) ? 1 : 0;
+    }
+    return;
+  }
+
+  // Hidden level: all arrow key directions are REVERSED
+  const map = currentDiff === 'hidden' ? {
+    ArrowUp:{x:0,y:1}, ArrowDown:{x:0,y:-1}, ArrowLeft:{x:1,y:0}, ArrowRight:{x:-1,y:0},
+    w:{x:0,y:1}, s:{x:0,y:-1}, a:{x:1,y:0}, d:{x:-1,y:0},
+    W:{x:0,y:1}, S:{x:0,y:-1}, A:{x:1,y:0}, D:{x:-1,y:0},
+  } : {
+    ArrowUp:{x:0,y:-1}, ArrowDown:{x:0,y:1}, ArrowLeft:{x:-1,y:0}, ArrowRight:{x:1,y:0},
+    w:{x:0,y:-1}, s:{x:0,y:1}, a:{x:-1,y:0}, d:{x:1,y:0},
+    W:{x:0,y:-1}, S:{x:0,y:1}, A:{x:-1,y:0}, D:{x:1,y:0},
+  };
+  const nd = map[e.key];
+  if (!nd) return;
+  if (nd.x === -dir.x && nd.y === -dir.y) return;
+  nextDir = nd;
+  if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)) e.preventDefault();
+});
+
+renderMenu();
+</script>
