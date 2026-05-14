@@ -9,8 +9,11 @@ jobs:
         with:
           node-version: 18
       - run: npm install
-      - run: npx electron-packager . SnakeGame --platform=win32 --arch=x64 --out=dist --overwrite
+      - run: npm install --save-dev electron-builder
+      - run: npx electron-builder --win nsis --x64
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/upload-artifact@v4
         with:
-          name: SnakeGame-Windows
-          path: dist/SnakeGame-win32-x64/
+          name: SnakeGame-Installer
+          path: dist/*.exe

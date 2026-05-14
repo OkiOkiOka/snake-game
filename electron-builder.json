@@ -1,0 +1,7 @@
+{
+  "appId": "com.snake.game",
+  "productName": "SnakeGame",
+  "files": ["index.js", "snake_game_v20.html"],
+  "win": { "target": "nsis" },
+  "nsis": { "oneClick": true, "perMachine": false }
+}
